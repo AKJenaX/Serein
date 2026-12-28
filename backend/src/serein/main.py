@@ -1,0 +1,79 @@
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from serein import __version__
+from serein.api.errors import register_exception_handlers
+from serein.api.router import api_router
+from serein.audio.ffmpeg import FFmpegClient
+from serein.audio.ingestion import AudioIngestionPipeline
+from serein.audio.processing import AudioProcessor
+from serein.core.config import Settings, get_settings
+from serein.core.logging import configure_logging
+from serein.db.session import build_engine, build_session_factory, init_db
+from serein.storage.local import LocalFilesystemStorage
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    """Application factory enabling clean configuration overrides in tests."""
+    app_settings = settings or get_settings()
+    configure_logging(debug=app_settings.debug)
+
+    engine = build_engine(app_settings)
+    session_factory = build_session_factory(engine)
+    storage = LocalFilesystemStorage(app_settings.storage_root)
+    ffmpeg_client = FFmpegClient(
+        ffmpeg_path=app_settings.ffmpeg_path,
+        ffprobe_path=app_settings.ffprobe_path,
+        timeout_seconds=app_settings.ffmpeg_timeout_seconds,
+    )
+    audio_processor = AudioProcessor(
+        ffmpeg_client,
+        canonical_sample_rate_hz=app_settings.canonical_sample_rate_hz,
+        canonical_max_channels=app_settings.canonical_max_channels,
+        waveform_peaks_bins=app_settings.waveform_peaks_bins,
+    )
+    ingestion_pipeline = AudioIngestionPipeline(
+        settings=app_settings,
+        ffmpeg_client=ffmpeg_client,
+        audio_processor=audio_processor,
+    )
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        init_db(engine)
+        yield
+        engine.dispose()
+
+    app = FastAPI(
+        title=app_settings.app_name,
+        version=__version__,
+        description="SEREIN Intelligent Acoustic Transformation Engine API (Phase 1: Ingestion Foundation)",
+        lifespan=lifespan,
+    )
+
+    app.state.settings = app_settings
+    app.state.engine = engine
+    app.state.session_factory = session_factory
+    app.state.storage = storage
+    app.state.ffmpeg_client = ffmpeg_client
+    app.state.audio_processor = audio_processor
+    app.state.ingestion_pipeline = ingestion_pipeline
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=app_settings.cors_origins,
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+        allow_headers=["*"],
+        expose_headers=["Accept-Ranges", "Content-Range", "Content-Length", "Content-Disposition"],
+    )
+
+    register_exception_handlers(app)
+    app.include_router(api_router)
+    return app
+
+
+app = create_app()
