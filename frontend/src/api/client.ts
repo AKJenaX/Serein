@@ -3,6 +3,7 @@ import type {
   ApiErrorPayload,
   AudioVariant,
   CombinedAnalysisResponse,
+  ComponentListResponse,
   EventDetectionResult,
   HealthResponse,
   ProcessingJob,
@@ -250,4 +251,37 @@ export async function getEventDetection(
     throw await parseErrorResponse(response);
   }
   return (await response.json()) as EventDetectionResult;
+}
+
+export interface ComponentQueryOptions {
+  limit?: number;
+  offset?: number;
+  category?: string;
+  minConfidence?: number;
+  startS?: number;
+  endS?: number;
+}
+
+export async function getJobComponents(
+  jobId: string,
+  options?: ComponentQueryOptions
+): Promise<ComponentListResponse | null> {
+  const params = new URLSearchParams();
+  if (options?.limit !== undefined) params.set("limit", String(options.limit));
+  if (options?.offset !== undefined) params.set("offset", String(options.offset));
+  if (options?.category) params.set("category", options.category);
+  if (options?.minConfidence !== undefined && options.minConfidence > 0) {
+    params.set("min_confidence", String(options.minConfidence));
+  }
+  if (options?.startS !== undefined) params.set("start_s", String(options.startS));
+  if (options?.endS !== undefined) params.set("end_s", String(options.endS));
+  const qs = params.toString();
+  const response = await fetch(
+    buildUrl(`/api/v1/analysis/jobs/${encodeURIComponent(jobId)}/components${qs ? `?${qs}` : ""}`)
+  );
+  if (response.status === 404) return null;
+  if (!response.ok) {
+    throw await parseErrorResponse(response);
+  }
+  return (await response.json()) as ComponentListResponse;
 }

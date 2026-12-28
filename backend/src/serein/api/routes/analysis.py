@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Body, Depends, Query, status
 from pydantic import BaseModel, ConfigDict, Field
 
-from serein.api.deps import get_analysis_service
+from serein.api.deps import get_analysis_service, get_component_service
 from serein.api.schemas import ErrorResponse, ProcessingJobResponse
 from serein.domain.analysis import (
     AcousticAnalysisRequest,
@@ -9,7 +9,9 @@ from serein.domain.analysis import (
     EventDetectionConfig,
     EventDetectionResult,
 )
+from serein.domain.components import ComponentListResponse
 from serein.services.analysis import AnalysisService
+from serein.services.component_service import ComponentService
 
 router = APIRouter(tags=["analysis"])
 
@@ -131,4 +133,33 @@ def get_event_detection(
         limit=limit,
         offset=offset,
         class_name=class_name,
+    )
+
+
+@router.get(
+    "/analysis/jobs/{job_id}/components",
+    response_model=ComponentListResponse,
+    responses={
+        404: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+    },
+)
+def get_job_components(
+    job_id: str,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    category: str | None = Query(default=None, max_length=64),
+    min_confidence: float | None = Query(default=None, ge=0.0, le=1.0),
+    start_s: float | None = Query(default=None, ge=0.0),
+    end_s: float | None = Query(default=None, gt=0.0),
+    component_service: ComponentService = Depends(get_component_service),
+) -> ComponentListResponse:
+    return component_service.get_components_for_job(
+        job_id,
+        limit=limit,
+        offset=offset,
+        category=category,
+        min_confidence=min_confidence,
+        start_s=start_s,
+        end_s=end_s,
     )

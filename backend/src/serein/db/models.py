@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from serein.db.base import Base
@@ -217,6 +217,11 @@ class SoundEventDetectionRecord(Base):
         cascade="all, delete-orphan",
         order_by="SoundEventRecord.start_s",
     )
+    component_enrichment: Mapped["ComponentEnrichmentRecord | None"] = relationship(
+        back_populates="detection",
+        uselist=False,
+        cascade="all, delete-orphan",
+    )
 
 
 class SoundEventRecord(Base):
@@ -251,3 +256,110 @@ class SoundEventRecord(Base):
     last_frame_index: Mapped[int] = mapped_column(Integer, nullable=False)
 
     detection: Mapped[SoundEventDetectionRecord] = relationship(back_populates="events")
+
+
+class ComponentEnrichmentRecord(Base):
+    """Tracks Phase 2C component-enrichment lifecycle independently from base detection."""
+
+    __tablename__ = "component_enrichments"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    recording_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("recordings.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    detection_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("event_detections.id", ondelete="CASCADE"),
+        nullable=False,
+        unique=True,
+        index=True,
+    )
+    job_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("processing_jobs.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending")
+    taxonomy_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    aggregator_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    characterizer_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    prioritizer_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    component_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    artifact_storage_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    warnings_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
+
+    detection: Mapped[SoundEventDetectionRecord] = relationship(back_populates="component_enrichment")
+    components: Mapped[list["AcousticComponentRecord"]] = relationship(
+        back_populates="enrichment",
+        cascade="all, delete-orphan",
+        order_by="AcousticComponentRecord.first_onset_s",
+    )
+
+
+class AcousticComponentRecord(Base):
+    """Persisted Phase 2C acoustic component row (indexed for filtered pagination).
+
+    Occurrences and detailed acoustic/prioritization metadata are stored as structured JSON
+    in `payload_json` because they are always fetched together with their parent component,
+    avoiding N+1 joins while keeping atomic replacement simple.
+    """
+
+    __tablename__ = "acoustic_components"
+    __table_args__ = (
+        UniqueConstraint("enrichment_id", "component_id", name="uq_acoustic_components_enrichment_comp"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    enrichment_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("component_enrichments.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    detection_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("event_detections.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    recording_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("recordings.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    job_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("processing_jobs.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    component_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    category: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    label: Mapped[str] = mapped_column(String(128), nullable=False)
+    class_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    aggregated_confidence: Mapped[float] = mapped_column(Float, nullable=False)
+    peak_score: Mapped[float] = mapped_column(Float, nullable=False)
+    mean_score: Mapped[float] = mapped_column(Float, nullable=False)
+    detection_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    occurrence_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    first_onset_s: Mapped[float] = mapped_column(Float, nullable=False, index=True)
+    last_offset_s: Mapped[float] = mapped_column(Float, nullable=False)
+    active_duration_s: Mapped[float] = mapped_column(Float, nullable=False)
+    relative_activity: Mapped[float] = mapped_column(Float, nullable=False)
+    temporal_profile: Mapped[str] = mapped_column(String(32), nullable=False)
+    priority_score: Mapped[float] = mapped_column(Float, nullable=False, index=True)
+    payload_json: Mapped[str] = mapped_column(Text, nullable=False)
+
+    enrichment: Mapped[ComponentEnrichmentRecord] = relationship(back_populates="components")

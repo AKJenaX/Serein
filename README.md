@@ -6,7 +6,8 @@ SEREIN understands arbitrary environmental audio recordings to enable controllab
 
 - **Phase 1 — Foundation & Audio Ingestion:** Safe upload validation, immutable original preservation, strict FFmpeg `pcm_s16le` 44.1 kHz canonical WAV conversion, FFprobe metadata, waveform peak envelopes, SQLite + local storage, and React playback console.
 - **Phase 2A — Core Audio Contracts, DSP & Signal Integrity:** `AudioRef`/`AudioBuffer`/`TimeSpan`/`FreqBand`, versioned `TransformationPlan` validation, modular engine protocols, float32 SciPy DSP transformations with dynamic true-peak limiting, safe typed FFmpeg filtergraph execution, deterministic signal-integrity evaluation, Alembic baseline migration, and `ThreadPoolExecutor` job runner.
-- **Phase 2B — Acoustic Intelligence:** Vectorized SciPy/NumPy acoustic profiling (energy, spectral descriptors, silence regions, ACI, spectral entropy, LUFS, log-mel spectrogram preview), Google YAMNet CPU sound-event detection via `ai-edge-litert` (lazy-loaded, explicit unavailable state), temporal hysteresis segmentation supporting overlapping multi-label events, additive Alembic migration `0002`, analysis APIs, and interactive React event timeline + acoustic profile console.
+- **Phase 2B — Acoustic Intelligence:** Vectorized SciPy/NumPy acoustic profiling, Google YAMNet CPU sound-event detection via `ai-edge-litert`, temporal hysteresis segmentation, additive Alembic migration `0002`, paginated analysis APIs, and interactive React timeline.
+- **Phase 2C — Acoustic Component Intelligence:** Explicit 521-label AudioSet semantic taxonomy (`12` categories), strongly validated `AcousticComponent` domain model, `O(N log N)` temporal component aggregation preserving distinct class identities and occurrence evidence, bounded streaming `time_window_mixture` acoustic characterization (incl. spectral flatness and temporal variability), explainable category-neutral prioritization, additive migration `0003`, fault-isolated enrichment, `GET /api/v1/analysis/jobs/{job_id}/components`, and React `AcousticComponentsPanel`.
 
 > **Important distinction:** YAMNet classifies sound classes present in a **mixed** waveform using uncalibrated AudioSet scores. It does **not** perform neural source separation or generative replacement (reserved for later phases).
 
@@ -155,6 +156,7 @@ cd backend
 - [Architecture Overview](docs/architecture.md)
 - [API Reference](docs/api.md)
 - [Phase 2B — Acoustic Intelligence & YAMNet](docs/phase-2b-acoustic-intelligence.md)
+- [Phase 2C — Acoustic Component Intelligence](docs/phase-2c-source-understanding.md)
 - [ADR 0001 — Phase 1 Foundation Stack](docs/adr/0001-phase1-foundation.md)
 - [ADR 0002 — Canonical Audio Format](docs/adr/0002-canonical-audio-format.md)
 

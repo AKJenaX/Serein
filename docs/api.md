@@ -197,3 +197,24 @@ Query params:
 Events are queried directly from SQLite ordered deterministically by `start_s ASC, confidence DESC, event_id ASC`.
 
 All `EventDetectionResult` responses include the explicit `disclaimer` stating that scores are uncalibrated AudioSet classification outputs from the mixed waveform and **do not** represent isolated waveforms or source-separation confidence.
+
+---
+
+## Phase 2C — Acoustic Component Intelligence
+
+### `GET /api/v1/analysis/jobs/{job_id}/components`
+
+Returns `200 OK` with `ComponentListResponse` (`job_id`, `recording_id`, `enrichment_status`, `total_components`, `limit`, `offset`, `has_more`, `components`, `warnings`, `error_message`, `taxonomy_version`, `enriched_at`, `disclaimer`).
+
+Query params:
+- `limit` (default `50`, min `1`, max `200`)
+- `offset` (default `0`, min `0`)
+- `category` (optional: one of the 12 stable taxonomy IDs)
+- `min_confidence` (optional `0.0..1.0`)
+- `start_s` (`>= 0.0`), `end_s` (`> 0.0`, must satisfy `end_s > start_s`)
+
+Ordering: `priority_score DESC, first_onset_s ASC, component_id ASC`.
+
+Errors: `404 JOB_NOT_FOUND`, `404 DETECTION_NOT_FOUND` (superseded/missing run), `422 INVALID_JOB_TYPE` / `INVALID_CATEGORY` / `INVALID_TIME_RANGE`.
+
+All acoustic metrics carry `measurement_scope: "time_window_mixture"` (never `source_isolated`).

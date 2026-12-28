@@ -46,6 +46,11 @@ flowchart LR
 | `serein.audio.events.segmentation` | Temporal smoothing, hysteresis thresholding, gap merging, min-duration filtering, and overlapping multi-label event construction. |
 | `serein.jobs.runner` | `BackgroundJobRunner` (`ThreadPoolExecutor`) executing async jobs persisted in `processing_jobs` with shutdown safety and startup recovery. |
 | `serein.services.analysis` | `AnalysisService` orchestrating background acoustic profiling, YAMNet detection, duplicate-job guarding (`409`), filesystem artifact persistence, and transactional SQLite updates. |
+| `serein.domain.taxonomy` | Explicit deterministic semantic taxonomy covering all 521 AudioSet labels (12 stable categories, unknown fallback). |
+| `serein.domain.components` | Strictly validated `AcousticComponent`, `ComponentOccurrence`, `AcousticCharacteristics`, `ComponentPrioritization`, and `ComponentProvenance` contracts. |
+| `serein.audio.components` | `O(N log N)` temporal component aggregator, bounded streaming `time_window_mixture` characterizer, and explainable category-neutral prioritizer. |
+| `serein.repositories.components` | `ComponentRepository` for idempotent replacement and indexed SQL pagination/filtering. |
+| `serein.services.component_service` | Fault-isolated Phase 2C enrichment orchestration persisting `component_enrichments`, `acoustic_components`, and `components.json` without corrupting Phase 2B detections. |
 | `serein.api` | FastAPI routers, dependency injection (`deps.py`), Pydantic v2 DTOs (`schemas.py`), and global error envelope handlers (`errors.py`). |
 
 ## Storage Layout

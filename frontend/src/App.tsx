@@ -6,6 +6,7 @@ import {
   getAnalysisJob,
   getEventDetection,
   getHealth,
+  getJobComponents,
   getRecording,
   listRecordings,
   startAcousticAnalysis,
@@ -13,6 +14,10 @@ import {
   startEventDetection,
   uploadRecording,
 } from "./api/client";
+import {
+  AcousticComponentsPanel,
+  type ComponentFilterState,
+} from "./components/AcousticComponentsPanel";
 import { AcousticProfilePanel } from "./components/AcousticProfilePanel";
 import { AudioTransport } from "./components/AudioTransport";
 import { MetadataInspector } from "./components/MetadataInspector";
@@ -24,6 +29,7 @@ import { createEventsPageGuard, loadEventsPage } from "./utils/eventsPage";
 import type {
   AcousticProfile,
   AudioVariant,
+  ComponentListResponse,
   EventDetectionResult,
   HealthResponse,
   ProcessingJob,
@@ -55,6 +61,14 @@ export default function App() {
 
   const [acousticProfile, setAcousticProfile] = useState<AcousticProfile | null>(null);
   const [eventDetection, setEventDetection] = useState<EventDetectionResult | null>(null);
+  const [componentsData, setComponentsData] = useState<ComponentListResponse | null>(null);
+  const [componentsLoading, setComponentsLoading] = useState(false);
+  const [componentsError, setComponentsError] = useState<string | null>(null);
+  const [componentFilters, setComponentFilters] = useState<ComponentFilterState>({
+    category: "",
+    minConfidence: 0,
+    offset: 0,
+  });
   const [acousticJob, setAcousticJob] = useState<ProcessingJob | null>(null);
   const [eventsJob, setEventsJob] = useState<ProcessingJob | null>(null);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
@@ -64,6 +78,10 @@ export default function App() {
   const eventsPageGuardRef = useRef<ReturnType<typeof createEventsPageGuard> | null>(null);
   if (eventsPageGuardRef.current === null) {
     eventsPageGuardRef.current = createEventsPageGuard();
+  }
+  const componentsGuardRef = useRef<ReturnType<typeof createEventsPageGuard> | null>(null);
+  if (componentsGuardRef.current === null) {
+    componentsGuardRef.current = createEventsPageGuard();
   }
   acousticJobRef.current = acousticJob;
   eventsJobRef.current = eventsJob;
@@ -108,12 +126,47 @@ export default function App() {
     void refreshHealthAndList();
   }, [refreshHealthAndList]);
 
+  const fetchComponentsForJob = useCallback(
+    async (recordingId: string, jobId: string, filters: ComponentFilterState) => {
+      const guard = componentsGuardRef.current;
+      if (!guard) return;
+      const token = guard.beginRequest(recordingId);
+      setComponentsLoading(true);
+      setComponentsError(null);
+      try {
+        const res = await getJobComponents(jobId, {
+          limit: 50,
+          offset: filters.offset,
+          category: filters.category || undefined,
+          minConfidence: filters.minConfidence,
+        });
+        if (!guard.isCurrent(token, selectedIdRef.current)) return;
+        setComponentsData(res);
+      } catch (err) {
+        if (!guard.isCurrent(token, selectedIdRef.current)) return;
+        setComponentsError(
+          err instanceof Error ? err.message : "Failed to load acoustic components."
+        );
+      } finally {
+        if (guard.isCurrent(token, selectedIdRef.current)) {
+          setComponentsLoading(false);
+        }
+      }
+    },
+    []
+  );
+
   useEffect(() => {
     eventsPageGuardRef.current?.invalidate();
+    componentsGuardRef.current?.invalidate();
     if (!selectedId) {
       setSelectedDetail(null);
       setAcousticProfile(null);
       setEventDetection(null);
+      setComponentsData(null);
+      setComponentsLoading(false);
+      setComponentsError(null);
+      setComponentFilters({ category: "", minConfidence: 0, offset: 0 });
       setAcousticJob(null);
       setEventsJob(null);
       setAnalysisError(null);
@@ -127,6 +180,11 @@ export default function App() {
     setVariant("canonical");
     setAcousticProfile(null);
     setEventDetection(null);
+    setComponentsData(null);
+    setComponentsLoading(false);
+    setComponentsError(null);
+    const defaultFilters: ComponentFilterState = { category: "", minConfidence: 0, offset: 0 };
+    setComponentFilters(defaultFilters);
     setAcousticJob(null);
     setEventsJob(null);
     setAnalysisError(null);
@@ -160,7 +218,12 @@ export default function App() {
 
     getEventDetection(selectedId, { limit: EVENTS_PAGE_SIZE, offset: 0 })
       .then((detection) => {
-        if (!cancelled) setEventDetection(detection);
+        if (!cancelled) {
+          setEventDetection(detection);
+          if (detection?.job_id) {
+            void fetchComponentsForJob(selectedId, detection.job_id, defaultFilters);
+          }
+        }
       })
       .catch((err) => {
         if (!cancelled && (!(err instanceof ApiError) || err.status !== 404)) {
@@ -171,8 +234,9 @@ export default function App() {
     return () => {
       cancelled = true;
       eventsPageGuardRef.current?.invalidate();
+      componentsGuardRef.current?.invalidate();
     };
-  }, [selectedId]);
+  }, [selectedId, fetchComponentsForJob]);
 
   useEffect(() => {
     if (!selectedId || (!isAcousticActive && !isEventsActive)) {
@@ -224,7 +288,20 @@ export default function App() {
             if (job.status === "succeeded") {
               void getEventDetection(recordingIdAtPoll, { limit: EVENTS_PAGE_SIZE, offset: 0 })
                 .then((detection) => {
-                  if (!cancelled) setEventDetection(detection);
+                  if (!cancelled) {
+                    setEventDetection(detection);
+                    const nextFilters: ComponentFilterState = {
+                      category: "",
+                      minConfidence: 0,
+                      offset: 0,
+                    };
+                    setComponentFilters(nextFilters);
+                    void fetchComponentsForJob(
+                      recordingIdAtPoll,
+                      detection?.job_id ?? job.id,
+                      nextFilters
+                    );
+                  }
                 })
                 .catch((err) => {
                   if (!cancelled) {
@@ -252,7 +329,18 @@ export default function App() {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [selectedId, isAcousticActive, isEventsActive]);
+  }, [selectedId, isAcousticActive, isEventsActive, fetchComponentsForJob]);
+
+  const handleComponentFilterChange = useCallback(
+    (next: ComponentFilterState) => {
+      setComponentFilters(next);
+      const jobId = eventDetection?.job_id ?? eventsJobRef.current?.id;
+      if (selectedId && jobId) {
+        void fetchComponentsForJob(selectedId, jobId, next);
+      }
+    },
+    [selectedId, eventDetection?.job_id, fetchComponentsForJob]
+  );
 
   const handleEventsPageChange = useCallback(
     async (nextOffset: number) => {
@@ -350,6 +438,8 @@ export default function App() {
           setSelectedId(next[0]?.id ?? null);
           setAcousticProfile(null);
           setEventDetection(null);
+          setComponentsData(null);
+          setComponentsError(null);
           setAcousticJob(null);
           setEventsJob(null);
           setAnalysisError(null);
@@ -549,6 +639,18 @@ export default function App() {
                   </button>
                 </div>
               )}
+
+              <AcousticComponentsPanel
+                key={`cmp-${selectedDetail.id}`}
+                data={componentsData}
+                loading={componentsLoading}
+                error={componentsError}
+                durationSeconds={audioDuration || selectedDetail.metadata?.duration_seconds || 0}
+                currentTime={currentTime}
+                filters={componentFilters}
+                onFilterChange={handleComponentFilterChange}
+                onSeek={handleSeek}
+              />
 
               <SoundEventTimeline
                 key={selectedDetail.id}

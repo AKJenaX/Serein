@@ -17,6 +17,7 @@ from serein.core.config import Settings
 from serein.jobs.runner import BackgroundJobRunner
 from serein.jobs.service import JobService
 from serein.services.analysis import AnalysisService
+from serein.services.component_service import ComponentService
 from serein.services.recordings import RecordingService
 from serein.storage.base import StorageBackend
 
@@ -74,6 +75,18 @@ def get_db_session(request: Request) -> Generator[Session, None, None]:
         session.close()
 
 
+def get_component_service(
+    request: Request,
+    session: Session = Depends(get_db_session),
+    storage: StorageBackend = Depends(get_storage),
+) -> ComponentService:
+    return ComponentService(
+        session=session,
+        session_factory=request.app.state.session_factory,
+        storage=storage,
+    )
+
+
 def get_analysis_service(
     request: Request,
     session: Session = Depends(get_db_session),
@@ -81,6 +94,7 @@ def get_analysis_service(
     job_runner: BackgroundJobRunner = Depends(get_job_runner),
     acoustic_engine: ScipyAcousticAnalysisEngine = Depends(get_acoustic_engine),
     event_engine: YamnetSoundEventEngine = Depends(get_event_engine),
+    component_service: ComponentService = Depends(get_component_service),
 ) -> AnalysisService:
     return AnalysisService(
         session=session,
@@ -89,6 +103,7 @@ def get_analysis_service(
         job_runner=job_runner,
         acoustic_engine=acoustic_engine,
         event_engine=event_engine,
+        component_service=component_service,
     )
 
 

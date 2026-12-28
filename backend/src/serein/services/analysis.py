@@ -38,6 +38,7 @@ from serein.domain.analysis import (
 )
 from serein.domain.models import JobStatus, JobType
 from serein.jobs.runner import BackgroundJobRunner, JobCancelledError, ProgressCallback
+from serein.services.component_service import ComponentService
 from serein.storage.base import StorageBackend
 
 logger = logging.getLogger(__name__)
@@ -56,6 +57,7 @@ class AnalysisService:
         job_runner: BackgroundJobRunner,
         acoustic_engine: ScipyAcousticAnalysisEngine,
         event_engine: YamnetSoundEventEngine,
+        component_service: ComponentService | None = None,
     ) -> None:
         self._session = session
         self._session_factory = session_factory
@@ -63,6 +65,7 @@ class AnalysisService:
         self._job_runner = job_runner
         self._acoustic_engine = acoustic_engine
         self._event_engine = event_engine
+        self._component_service = component_service
 
     def _require_recording(self, recording_id: str) -> Recording:
         recording = self._session.get(Recording, recording_id)
@@ -263,13 +266,14 @@ class AnalysisService:
                 report("persisting_sound_events", 85)
                 job_id_ready.wait(timeout=5.0)
                 resolved_job_id = job_id_holder[0] if job_id_holder else None
+                result_key = f"recordings/{recording_id}/analysis/events.json"
+                persisted_det_id: str | None = None
                 with self._session_factory() as db:
                     if db.get(Recording, recording_id) is None:
                         raise JobCancelledError(
                             f"Recording {recording_id} deleted before event persistence."
                         )
 
-                    result_key = f"recordings/{recording_id}/analysis/events.json"
                     self._storage.save_bytes(
                         result_key,
                         json.dumps(result.model_dump(mode="json"), separators=(",", ":")).encode("utf-8"),
@@ -286,6 +290,7 @@ class AnalysisService:
                         db.flush()
 
                     det_id = str(uuid.uuid4())
+                    persisted_det_id = det_id
                     detection = SoundEventDetectionRecord(
                         id=det_id,
                         recording_id=recording_id,
@@ -336,6 +341,21 @@ class AnalysisService:
                                 f"Recording {recording_id} deleted concurrently during commit."
                             ) from exc
                         raise
+
+                # Phase 2C fault-isolated component enrichment runs strictly AFTER
+                # base Phase 2B detection has committed successfully.
+                if self._component_service is not None and persisted_det_id is not None:
+                    report("enriching_components", 92)
+                    self._component_service.enrich_detection(
+                        recording_id=recording_id,
+                        detection_id=persisted_det_id,
+                        job_id=resolved_job_id,
+                        canonical_key=canonical_key,
+                        recording_duration_s=buffer.duration_seconds,
+                        detection_model_id=result.model_id,
+                        detection_model_version=result.model_version,
+                        events=result.events,
+                    )
             except (JobCancelledError, SereinError):
                 raise
             except Exception as exc:
@@ -471,6 +491,7 @@ class AnalysisService:
 
         return EventDetectionResult(
             recording_id=det.recording_id,
+            job_id=det.job_id,
             model_id=det.model_id,
             model_version=det.model_version,
             prediction_granularity=det.prediction_granularity,  # type: ignore[arg-type]

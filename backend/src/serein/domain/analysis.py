@@ -172,6 +172,7 @@ class ClassActivitySummary(BaseModel):
 
 class EventDetectionResult(BaseModel):
     recording_id: str
+    job_id: str | None = None
     model_id: str
     model_version: str
     prediction_granularity: Literal["frame", "clip"] = "frame"

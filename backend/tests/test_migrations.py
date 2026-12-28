@@ -14,6 +14,7 @@ from serein.domain.models import RecordingStatus
 
 PHASE1_TABLES = {"recordings", "audio_metadata", "processing_jobs", "alembic_version"}
 PHASE2B_TABLES = {"audio_analyses", "event_detections", "sound_events"}
+PHASE2C_TABLES = {"component_enrichments", "acoustic_components"}
 
 
 def _alembic_config(db_url: str) -> Config:
@@ -32,31 +33,46 @@ def test_alembic_upgrade_and_downgrade_fresh_db(tmp_path: Path) -> None:
 
     engine = create_engine(db_url)
     tables = set(inspect(engine).get_table_names())
-    assert (PHASE1_TABLES | PHASE2B_TABLES) <= tables
+    assert (PHASE1_TABLES | PHASE2B_TABLES | PHASE2C_TABLES) <= tables
     with engine.connect() as conn:
         ver = conn.exec_driver_sql("SELECT version_num FROM alembic_version").fetchone()
-    assert ver == ("0002_phase2b_acoustic_intelligence",)
+    assert ver == ("0003_phase2c_acoustic_components",)
+    idx_names = {i["name"] for i in inspect(engine).get_indexes("acoustic_components")}
+    assert {
+        "ix_acoustic_components_job_id",
+        "ix_acoustic_components_category",
+        "ix_acoustic_components_first_onset_s",
+        "ix_acoustic_components_priority_score",
+    } <= idx_names
     engine.dispose()
 
-    # Downgrade 0002 -> 0001 drops only Phase 2B tables
+    # Downgrade 0003 -> 0002 drops only Phase 2C tables
+    command.downgrade(cfg, "0002_phase2b_acoustic_intelligence")
+    engine = create_engine(db_url)
+    tables_0002 = set(inspect(engine).get_table_names())
+    assert (PHASE1_TABLES | PHASE2B_TABLES) <= tables_0002
+    assert tables_0002.isdisjoint(PHASE2C_TABLES)
+    engine.dispose()
+
+    # Downgrade 0002 -> 0001 drops Phase 2B tables
     command.downgrade(cfg, "0001_phase1_baseline")
     engine = create_engine(db_url)
     tables_0001 = set(inspect(engine).get_table_names())
     assert PHASE1_TABLES <= tables_0001
-    assert tables_0001.isdisjoint(PHASE2B_TABLES)
+    assert tables_0001.isdisjoint(PHASE2B_TABLES | PHASE2C_TABLES)
     engine.dispose()
 
-    # Re-upgrade 0001 -> 0002 restores Phase 2B tables
+    # Re-upgrade 0001 -> head restores Phase 2B and Phase 2C tables
     command.upgrade(cfg, "head")
     engine = create_engine(db_url)
-    assert (PHASE1_TABLES | PHASE2B_TABLES) <= set(inspect(engine).get_table_names())
+    assert (PHASE1_TABLES | PHASE2B_TABLES | PHASE2C_TABLES) <= set(inspect(engine).get_table_names())
     engine.dispose()
 
     # Full downgrade to base drops all application tables
     command.downgrade(cfg, "base")
     engine = create_engine(db_url)
     tables_after = set(inspect(engine).get_table_names())
-    assert tables_after.isdisjoint((PHASE1_TABLES | PHASE2B_TABLES) - {"alembic_version"})
+    assert tables_after.isdisjoint((PHASE1_TABLES | PHASE2B_TABLES | PHASE2C_TABLES) - {"alembic_version"})
     engine.dispose()
 
 
@@ -85,10 +101,16 @@ def test_alembic_stamp_existing_phase1_db_preserves_data(tmp_path: Path) -> None
         session.commit()
     engine.dispose()
 
-    # Simulate Phase 1 DB without Phase 2B tables, stamp 0001, then upgrade to 0002
+    # Simulate Phase 1 DB without Phase 2B/2C tables, stamp 0001, upgrade to head (0003)
     sim = create_engine(db_url)
     with sim.begin() as conn:
-        for tbl in ("sound_events", "event_detections", "audio_analyses"):
+        for tbl in (
+            "acoustic_components",
+            "component_enrichments",
+            "sound_events",
+            "event_detections",
+            "audio_analyses",
+        ):
             conn.exec_driver_sql(f"DROP TABLE IF EXISTS {tbl}")
     sim.dispose()
 
@@ -104,8 +126,8 @@ def test_alembic_stamp_existing_phase1_db_preserves_data(tmp_path: Path) -> None
     reloaded.dispose()
 
     assert row == ("existing-rec-1", "Pre-migration Recording")
-    assert ver == ("0002_phase2b_acoustic_intelligence",)
-    assert PHASE2B_TABLES <= tables
+    assert ver == ("0003_phase2c_acoustic_components",)
+    assert (PHASE2B_TABLES | PHASE2C_TABLES) <= tables
 
 
 def test_alembic_head_matches_sqlalchemy_metadata(tmp_path: Path) -> None:

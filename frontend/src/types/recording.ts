@@ -206,6 +206,7 @@ export interface ClassActivitySummary {
 
 export interface EventDetectionResult {
   recording_id: string;
+  job_id?: string | null;
   model_id: string;
   model_version: string;
   prediction_granularity: "frame" | "clip";
@@ -229,4 +230,112 @@ export interface CombinedAnalysisResponse {
   acoustic_job: ProcessingJob;
   events_job: ProcessingJob | null;
   warnings: string[];
+}
+
+export type EnrichmentStatus = "pending" | "running" | "succeeded" | "failed" | "unavailable";
+export type TemporalProfile = "continuous" | "intermittent" | "transient";
+export type MeasurementScope =
+  | "recording_level"
+  | "time_window_mixture"
+  | "model_derived"
+  | "source_isolated";
+
+export interface ComponentOccurrence {
+  start_s: number;
+  end_s: number;
+  duration_s: number;
+  confidence: number;
+  source_event_ids: string[];
+  first_frame_index: number | null;
+  last_frame_index: number | null;
+}
+
+export interface ComponentConfidence {
+  peak_score: number;
+  mean_score: number;
+  aggregated_score: number;
+  detection_count: number;
+  aggregation_method: string;
+  is_calibrated_probability: false;
+}
+
+export interface AcousticCharacteristics {
+  measurement_scope: MeasurementScope;
+  recording_rms_dbfs: number | null;
+  recording_scope: "recording_level";
+  window_rms_linear: number | null;
+  window_rms_dbfs: number | null;
+  relative_energy_db: number | null;
+  spectral_centroid_hz: number | null;
+  spectral_bandwidth_hz: number | null;
+  spectral_flatness: number | null;
+  spectral_rolloff_hz: number | null;
+  zero_crossing_rate: number | null;
+  temporal_rms_variability_db: number | null;
+  temporal_centroid_variability_hz: number | null;
+  frequency_distribution: Record<string, number>;
+  channel_policy: string;
+  analyzed_frame_count: number;
+  note: string;
+}
+
+export interface ComponentPrioritization {
+  priority_score: number;
+  factor_scores: Record<string, number>;
+  factor_weights: Record<string, number>;
+  factor_contributions: Record<string, number>;
+  reasons: string[];
+  prioritization_version: string;
+  interpretation: string;
+}
+
+export interface ComponentProvenance {
+  model_id: string;
+  model_version: string;
+  taxonomy_version: string;
+  taxonomy_provenance: "explicit_audioset_521" | "unknown_fallback";
+  aggregator_version: string;
+  characterizer_version: string;
+  prioritizer_version: string;
+  separation_available: false;
+  confidence_scope: "model_derived";
+}
+
+export interface AcousticComponent {
+  component_id: string;
+  recording_id: string;
+  job_id: string | null;
+  category: string;
+  label: string;
+  class_index: number;
+  source_labels: string[];
+  confidence: ComponentConfidence;
+  occurrences: ComponentOccurrence[];
+  recording_duration_s: number;
+  occurrence_count: number;
+  first_onset_s: number;
+  last_offset_s: number;
+  span_duration_s: number;
+  active_duration_s: number;
+  relative_activity: number;
+  temporal_profile: TemporalProfile;
+  acoustic_characteristics: AcousticCharacteristics;
+  prioritization: ComponentPrioritization;
+  provenance: ComponentProvenance;
+}
+
+export interface ComponentListResponse {
+  job_id: string;
+  recording_id: string | null;
+  enrichment_status: EnrichmentStatus;
+  total_components: number;
+  limit: number;
+  offset: number;
+  has_more: boolean;
+  components: AcousticComponent[];
+  warnings: string[];
+  error_message: string | null;
+  taxonomy_version: string;
+  enriched_at: string | null;
+  disclaimer: string;
 }
