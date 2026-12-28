@@ -41,6 +41,8 @@ class Settings(BaseSettings):
     ffprobe_path: str | None = None
     ffmpeg_timeout_seconds: int = 120
 
+    max_concurrent_jobs: int = 2
+
     @field_validator("cors_origins", mode="before")
     @classmethod
     def _parse_cors_origins(cls, value: object) -> list[str]:

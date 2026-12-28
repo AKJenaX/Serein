@@ -57,3 +57,33 @@ class ProcessingError(SereinError):
 class StorageError(SereinError):
     status_code = 500
     code = "STORAGE_ERROR"
+
+
+class PlanValidationError(SereinError):
+    status_code = 422
+    code = "PLAN_VALIDATION_ERROR"
+
+
+class UnsupportedActionError(SereinError):
+    status_code = 422
+    code = "UNSUPPORTED_ACTION"
+
+
+class ModelUnavailableError(SereinError):
+    status_code = 503
+    code = "MODEL_UNAVAILABLE"
+
+
+class AnalysisError(SereinError):
+    status_code = 500
+    code = "ANALYSIS_ERROR"
+
+
+class TransformationError(SereinError):
+    status_code = 500
+    code = "TRANSFORMATION_ERROR"
+
+
+class EvaluationError(SereinError):
+    status_code = 500
+    code = "EVALUATION_ERROR"

@@ -1,14 +1,123 @@
 import json
 import logging
+import math
+import os
+import re
 import shutil
 import subprocess
+from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
-from serein.core.exceptions import CorruptedAudioError, ProcessingError
+from serein.core.exceptions import CorruptedAudioError, ProcessingError, ValidationError
 from serein.domain.models import ProbedAudioInfo
 
 logger = logging.getLogger(__name__)
+
+_ALLOWED_WAV_CODECS = {"pcm_s16le", "pcm_f32le"}
+_SAFE_FILTER_RE = re.compile(r"^[a-z]+=[a-zA-Z0-9._:=+-]+$")
+_FORBIDDEN_FILTER_TOKENS = ("amovie", "movie", "afir", "sendcmd", "sofalizer", "ladspa", "subtitles")
+
+
+def _require_finite_range(name: str, value: float, lo: float, hi: float) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValidationError(f"Filter parameter '{name}' must be numeric.")
+    fval = float(value)
+    if not math.isfinite(fval) or fval < lo or fval > hi:
+        raise ValidationError(f"Filter parameter '{name}' ({fval}) must be within [{lo}, {hi}].")
+    return fval
+
+
+@dataclass(frozen=True, slots=True)
+class VolumeFilter:
+    gain_db: float
+
+    def compile(self) -> str:
+        db = _require_finite_range("gain_db", self.gain_db, -60.0, 18.0)
+        return f"volume={db:.4f}dB"
+
+
+@dataclass(frozen=True, slots=True)
+class HighPassFilter:
+    freq_hz: float
+    poles: Literal[1, 2] = 2
+
+    def compile(self) -> str:
+        freq = _require_finite_range("freq_hz", self.freq_hz, 10.0, 20000.0)
+        if self.poles not in (1, 2):
+            raise ValidationError("HighPassFilter poles must be 1 or 2.")
+        return f"highpass=f={freq:.2f}:poles={self.poles}"
+
+
+@dataclass(frozen=True, slots=True)
+class LowPassFilter:
+    freq_hz: float
+    poles: Literal[1, 2] = 2
+
+    def compile(self) -> str:
+        freq = _require_finite_range("freq_hz", self.freq_hz, 20.0, 24000.0)
+        if self.poles not in (1, 2):
+            raise ValidationError("LowPassFilter poles must be 1 or 2.")
+        return f"lowpass=f={freq:.2f}:poles={self.poles}"
+
+
+@dataclass(frozen=True, slots=True)
+class EqualizerFilter:
+    freq_hz: float
+    gain_db: float
+    width_q: float = 1.0
+
+    def compile(self) -> str:
+        freq = _require_finite_range("freq_hz", self.freq_hz, 20.0, 20000.0)
+        gain = _require_finite_range("gain_db", self.gain_db, -36.0, 18.0)
+        q = _require_finite_range("width_q", self.width_q, 0.1, 20.0)
+        return f"equalizer=f={freq:.2f}:t=q:w={q:.3f}:g={gain:.3f}"
+
+
+@dataclass(frozen=True, slots=True)
+class LimiterFilter:
+    limit_db: float = -1.0
+    attack_ms: float = 5.0
+    release_ms: float = 50.0
+
+    def compile(self) -> str:
+        limit_db = _require_finite_range("limit_db", self.limit_db, -24.0, -0.1)
+        attack = _require_finite_range("attack_ms", self.attack_ms, 0.1, 80.0)
+        release = _require_finite_range("release_ms", self.release_ms, 1.0, 8000.0)
+        limit_lin = 10.0 ** (limit_db / 20.0)
+        return f"alimiter=limit={limit_lin:.6f}:attack={attack:.2f}:release={release:.2f}:level=false"
+
+
+@dataclass(frozen=True, slots=True)
+class LoudnormFilter:
+    target_i: float = -16.0
+    true_peak: float = -1.5
+    lra: float = 11.0
+
+    def compile(self) -> str:
+        target_i = _require_finite_range("target_i", self.target_i, -40.0, -5.0)
+        tp = _require_finite_range("true_peak", self.true_peak, -9.0, -0.1)
+        lra = _require_finite_range("lra", self.lra, 1.0, 20.0)
+        return f"loudnorm=I={target_i:.2f}:TP={tp:.2f}:LRA={lra:.2f}"
+
+
+AudioFilterSpec = (
+    VolumeFilter
+    | HighPassFilter
+    | LowPassFilter
+    | EqualizerFilter
+    | LimiterFilter
+    | LoudnormFilter
+)
+_ALLOWED_FILTER_TYPES = (
+    VolumeFilter,
+    HighPassFilter,
+    LowPassFilter,
+    EqualizerFilter,
+    LimiterFilter,
+    LoudnormFilter,
+)
 
 
 def _parse_int(value: Any) -> int | None:
@@ -278,4 +387,119 @@ class FFmpegClient:
             raise CorruptedAudioError(
                 "Converted canonical WAV output was empty.",
                 code="EMPTY_DECODED_AUDIO",
+            )
+
+    def run_filtergraph(
+        self,
+        input_path: Path,
+        output_path: Path,
+        *,
+        filters: Sequence[AudioFilterSpec],
+        sample_rate_hz: int | None = None,
+        channels: int | None = None,
+        codec: str = "pcm_s16le",
+    ) -> None:
+        """Execute an allowlisted typed FFmpeg audio filtergraph with shell=False.
+
+        Raw filter strings are explicitly rejected to prevent FFmpeg filtergraph
+        injection (e.g., amovie=, movie=, sendcmd=, afir=, or ';' chains).
+        """
+        if not filters:
+            raise ValidationError("At least one typed audio filter specification is required.")
+        if codec not in _ALLOWED_WAV_CODECS:
+            raise ValidationError(
+                f"Unsupported output WAV codec '{codec}'. Allowed: {sorted(_ALLOWED_WAV_CODECS)}."
+            )
+        if input_path.resolve() == output_path.resolve():
+            raise ValidationError("FFmpeg output path must not overwrite the input file.")
+        if input_path.exists() and output_path.exists() and os.path.samefile(input_path, output_path):
+            raise ValidationError(
+                "FFmpeg output path resolves to the same underlying file as input (hardlink/alias)."
+            )
+
+        compiled_filters: list[str] = []
+        for spec in filters:
+            if not isinstance(spec, _ALLOWED_FILTER_TYPES):
+                raise ValidationError(
+                    "Raw or unapproved filter expressions are not permitted. "
+                    "Use typed AudioFilterSpec instances.",
+                    code="INVALID_FILTER_SPEC",
+                )
+            expr = spec.compile()
+            lower_expr = expr.lower()
+            if not _SAFE_FILTER_RE.fullmatch(expr) or any(
+                tok in lower_expr for tok in _FORBIDDEN_FILTER_TOKENS
+            ):
+                raise ValidationError(
+                    f"Compiled filter expression failed safety validation: {expr!r}",
+                    code="INVALID_FILTER_SPEC",
+                )
+            compiled_filters.append(expr)
+
+        ffmpeg = self._require_binary("ffmpeg", self.resolve_ffmpeg())
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+
+        cmd = [
+            ffmpeg,
+            "-y",
+            "-hide_banner",
+            "-v",
+            "error",
+            "-xerror",
+            "-i",
+            str(input_path),
+            "-map",
+            "0:a:0",
+            "-vn",
+            "-sn",
+            "-dn",
+            "-af",
+            ",".join(compiled_filters),
+        ]
+        if channels is not None:
+            if channels not in (1, 2):
+                raise ValidationError(f"Unsupported channel count {channels}; expected 1 or 2.")
+            cmd.extend(["-ac", str(channels)])
+        if sample_rate_hz is not None:
+            if sample_rate_hz <= 0:
+                raise ValidationError("sample_rate_hz must be positive.")
+            cmd.extend(["-ar", str(sample_rate_hz)])
+        cmd.extend(["-c:a", codec, "-f", "wav", str(output_path)])
+
+        try:
+            proc = subprocess.run(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=self._timeout_seconds,
+                shell=False,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise ProcessingError(
+                "Timed out while executing FFmpeg audio filtergraph.",
+                code="FFMPEG_TIMEOUT",
+            ) from exc
+        except OSError as exc:
+            raise ProcessingError(
+                f"Failed to execute ffmpeg: {exc}",
+                code="FFMPEG_EXECUTION_FAILED",
+            ) from exc
+
+        if proc.returncode != 0:
+            stderr = (proc.stderr or "").strip()
+            logger.warning("ffmpeg filtergraph failed for %s: %s", input_path.name, stderr)
+            raise ProcessingError(
+                "FFmpeg failed while applying audio filters.",
+                code="FFMPEG_FILTER_FAILED",
+                details={"reason": stderr[:300] if stderr else "ffmpeg returned non-zero exit code"},
+            )
+
+        if not output_path.is_file() or output_path.stat().st_size <= 44:
+            raise ProcessingError(
+                "FFmpeg filtergraph produced an empty WAV file.",
+                code="EMPTY_FILTER_OUTPUT",
             )

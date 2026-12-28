@@ -19,6 +19,12 @@ class JobStatus(StrEnum):
 
 class JobType(StrEnum):
     INGEST = "ingest"
+    ANALYZE = "analyze"
+    DETECT_EVENTS = "detect_events"
+    SEPARATE = "separate"
+    TRANSFORM = "transform"
+    GENERATE = "generate"
+    EVALUATE = "evaluate"
 
 
 class AudioVariant(StrEnum):

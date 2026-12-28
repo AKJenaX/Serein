@@ -3,10 +3,16 @@ from collections.abc import Generator
 from fastapi import Depends, Request
 from sqlalchemy.orm import Session
 
+from serein.audio.engines.base import (
+    AudioTransformationEngine,
+    GenerativeAudioEngine,
+    SourceSeparationEngine,
+)
 from serein.audio.ffmpeg import FFmpegClient
 from serein.audio.ingestion import AudioIngestionPipeline
 from serein.audio.processing import AudioProcessor
 from serein.core.config import Settings
+from serein.jobs.runner import BackgroundJobRunner
 from serein.jobs.service import JobService
 from serein.services.recordings import RecordingService
 from serein.storage.base import StorageBackend
@@ -30,6 +36,22 @@ def get_audio_processor(request: Request) -> AudioProcessor:
 
 def get_ingestion_pipeline(request: Request) -> AudioIngestionPipeline:
     return request.app.state.ingestion_pipeline
+
+
+def get_transformation_engine(request: Request) -> AudioTransformationEngine:
+    return request.app.state.transformation_engine
+
+
+def get_separation_engine(request: Request) -> SourceSeparationEngine:
+    return request.app.state.separation_engine
+
+
+def get_generative_engine(request: Request) -> GenerativeAudioEngine:
+    return request.app.state.generative_engine
+
+
+def get_job_runner(request: Request) -> BackgroundJobRunner:
+    return request.app.state.job_runner
 
 
 def get_db_session(request: Request) -> Generator[Session, None, None]:

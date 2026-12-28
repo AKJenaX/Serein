@@ -7,12 +7,18 @@ from fastapi.middleware.cors import CORSMiddleware
 from serein import __version__
 from serein.api.errors import register_exception_handlers
 from serein.api.router import api_router
+from serein.audio.engines.transform_dsp import ScipyDspTransformationEngine
+from serein.audio.engines.unavailable import (
+    UnavailableGenerativeAudioEngine,
+    UnavailableSourceSeparationEngine,
+)
 from serein.audio.ffmpeg import FFmpegClient
 from serein.audio.ingestion import AudioIngestionPipeline
 from serein.audio.processing import AudioProcessor
 from serein.core.config import Settings, get_settings
 from serein.core.logging import configure_logging
 from serein.db.session import build_engine, build_session_factory, init_db
+from serein.jobs.runner import BackgroundJobRunner
 from serein.storage.local import LocalFilesystemStorage
 
 
@@ -40,17 +46,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ffmpeg_client=ffmpeg_client,
         audio_processor=audio_processor,
     )
+    transformation_engine = ScipyDspTransformationEngine()
+    separation_engine = UnavailableSourceSeparationEngine()
+    generative_engine = UnavailableGenerativeAudioEngine()
+    job_runner = BackgroundJobRunner(
+        session_factory,
+        max_workers=app_settings.max_concurrent_jobs,
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         init_db(engine)
+        job_runner.mark_interrupted_jobs_failed()
         yield
+        job_runner.shutdown(wait=True)
         engine.dispose()
 
     app = FastAPI(
         title=app_settings.app_name,
         version=__version__,
-        description="SEREIN Intelligent Acoustic Transformation Engine API (Phase 1: Ingestion Foundation)",
+        description="SEREIN Intelligent Acoustic Transformation Engine API",
         lifespan=lifespan,
     )
 
@@ -61,6 +76,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.ffmpeg_client = ffmpeg_client
     app.state.audio_processor = audio_processor
     app.state.ingestion_pipeline = ingestion_pipeline
+    app.state.transformation_engine = transformation_engine
+    app.state.separation_engine = separation_engine
+    app.state.generative_engine = generative_engine
+    app.state.job_runner = job_runner
 
     app.add_middleware(
         CORSMiddleware,
