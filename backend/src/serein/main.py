@@ -7,6 +7,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from serein import __version__
 from serein.api.errors import register_exception_handlers
 from serein.api.router import api_router
+from serein.audio.engines.analysis_scipy import ScipyAcousticAnalysisEngine
+from serein.audio.engines.events_yamnet import YamnetSoundEventEngine
 from serein.audio.engines.transform_dsp import ScipyDspTransformationEngine
 from serein.audio.engines.unavailable import (
     UnavailableGenerativeAudioEngine,
@@ -46,6 +48,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ffmpeg_client=ffmpeg_client,
         audio_processor=audio_processor,
     )
+    acoustic_engine = ScipyAcousticAnalysisEngine(
+        storage=storage,
+        max_frame_bins=app_settings.analysis_max_frame_bins,
+        spectrogram_n_mels=app_settings.spectrogram_n_mels,
+        spectrogram_max_frames=app_settings.spectrogram_max_frames,
+    )
+    event_engine = YamnetSoundEventEngine(
+        storage=storage,
+        model_path=app_settings.yamnet_model_path,
+        class_map_path=app_settings.yamnet_class_map_path,
+        expected_sha256=app_settings.yamnet_expected_sha256,
+        enabled=app_settings.yamnet_enabled,
+    )
     transformation_engine = ScipyDspTransformationEngine()
     separation_engine = UnavailableSourceSeparationEngine()
     generative_engine = UnavailableGenerativeAudioEngine()
@@ -60,6 +75,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         job_runner.mark_interrupted_jobs_failed()
         yield
         job_runner.shutdown(wait=True)
+        event_engine.close()
         engine.dispose()
 
     app = FastAPI(
@@ -76,6 +92,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.ffmpeg_client = ffmpeg_client
     app.state.audio_processor = audio_processor
     app.state.ingestion_pipeline = ingestion_pipeline
+    app.state.acoustic_engine = acoustic_engine
+    app.state.event_engine = event_engine
     app.state.transformation_engine = transformation_engine
     app.state.separation_engine = separation_engine
     app.state.generative_engine = generative_engine

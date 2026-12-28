@@ -1,23 +1,37 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ApiError,
   deleteRecording,
+  getAcousticProfile,
+  getAnalysisJob,
+  getEventDetection,
   getHealth,
   getRecording,
   listRecordings,
+  startAcousticAnalysis,
+  startCombinedAnalysis,
+  startEventDetection,
   uploadRecording,
 } from "./api/client";
+import { AcousticProfilePanel } from "./components/AcousticProfilePanel";
 import { AudioTransport } from "./components/AudioTransport";
 import { MetadataInspector } from "./components/MetadataInspector";
 import { RecordingSidebar } from "./components/RecordingSidebar";
+import { SoundEventTimeline } from "./components/SoundEventTimeline";
 import { UploadPanel } from "./components/UploadPanel";
 import { WaveformViewer } from "./components/WaveformViewer";
+import { createEventsPageGuard, loadEventsPage } from "./utils/eventsPage";
 import type {
+  AcousticProfile,
   AudioVariant,
+  EventDetectionResult,
   HealthResponse,
+  ProcessingJob,
   RecordingDetail,
   RecordingSummary,
 } from "./types/recording";
+
+const EVENTS_PAGE_SIZE = 100;
 
 export default function App() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
@@ -38,6 +52,27 @@ export default function App() {
   const [currentTime, setCurrentTime] = useState(0);
   const [audioDuration, setAudioDuration] = useState(0);
   const [seekRequest, setSeekRequest] = useState<{ time: number; seq: number } | null>(null);
+
+  const [acousticProfile, setAcousticProfile] = useState<AcousticProfile | null>(null);
+  const [eventDetection, setEventDetection] = useState<EventDetectionResult | null>(null);
+  const [acousticJob, setAcousticJob] = useState<ProcessingJob | null>(null);
+  const [eventsJob, setEventsJob] = useState<ProcessingJob | null>(null);
+  const [analysisError, setAnalysisError] = useState<string | null>(null);
+  const acousticJobRef = useRef<ProcessingJob | null>(null);
+  const eventsJobRef = useRef<ProcessingJob | null>(null);
+  const selectedIdRef = useRef<string | null>(selectedId);
+  const eventsPageGuardRef = useRef<ReturnType<typeof createEventsPageGuard> | null>(null);
+  if (eventsPageGuardRef.current === null) {
+    eventsPageGuardRef.current = createEventsPageGuard();
+  }
+  acousticJobRef.current = acousticJob;
+  eventsJobRef.current = eventsJob;
+  selectedIdRef.current = selectedId;
+
+  const isAcousticActive =
+    acousticJob?.status === "queued" || acousticJob?.status === "running";
+  const isEventsActive =
+    eventsJob?.status === "queued" || eventsJob?.status === "running";
 
   const refreshHealthAndList = useCallback(async () => {
     setListLoading(true);
@@ -74,8 +109,14 @@ export default function App() {
   }, [refreshHealthAndList]);
 
   useEffect(() => {
+    eventsPageGuardRef.current?.invalidate();
     if (!selectedId) {
       setSelectedDetail(null);
+      setAcousticProfile(null);
+      setEventDetection(null);
+      setAcousticJob(null);
+      setEventsJob(null);
+      setAnalysisError(null);
       return;
     }
 
@@ -84,6 +125,11 @@ export default function App() {
     setCurrentTime(0);
     setAudioDuration(0);
     setVariant("canonical");
+    setAcousticProfile(null);
+    setEventDetection(null);
+    setAcousticJob(null);
+    setEventsJob(null);
+    setAnalysisError(null);
 
     getRecording(selectedId)
       .then((detail) => {
@@ -102,10 +148,170 @@ export default function App() {
         if (!cancelled) setDetailLoading(false);
       });
 
+    getAcousticProfile(selectedId)
+      .then((profile) => {
+        if (!cancelled) setAcousticProfile(profile);
+      })
+      .catch((err) => {
+        if (!cancelled && (!(err instanceof ApiError) || err.status !== 404)) {
+          setAnalysisError(err instanceof Error ? err.message : "Failed to load acoustic profile.");
+        }
+      });
+
+    getEventDetection(selectedId, { limit: EVENTS_PAGE_SIZE, offset: 0 })
+      .then((detection) => {
+        if (!cancelled) setEventDetection(detection);
+      })
+      .catch((err) => {
+        if (!cancelled && (!(err instanceof ApiError) || err.status !== 404)) {
+          setAnalysisError(err instanceof Error ? err.message : "Failed to load sound events.");
+        }
+      });
+
     return () => {
       cancelled = true;
+      eventsPageGuardRef.current?.invalidate();
     };
   }, [selectedId]);
+
+  useEffect(() => {
+    if (!selectedId || (!isAcousticActive && !isEventsActive)) {
+      return;
+    }
+
+    let cancelled = false;
+    const recordingIdAtPoll = selectedId;
+
+    const timer = window.setInterval(() => {
+      const curAc = acousticJobRef.current;
+      if (curAc && (curAc.status === "queued" || curAc.status === "running")) {
+        void getAnalysisJob(curAc.id)
+          .then((job) => {
+            if (cancelled) return;
+            setAcousticJob(job);
+            if (job.status === "succeeded") {
+              void getAcousticProfile(recordingIdAtPoll)
+                .then((profile) => {
+                  if (!cancelled) setAcousticProfile(profile);
+                })
+                .catch((err) => {
+                  if (!cancelled) {
+                    setAnalysisError(
+                      err instanceof Error ? err.message : "Failed to load completed acoustic profile."
+                    );
+                  }
+                });
+            } else if (job.status === "failed") {
+              setAnalysisError(job.error_message ?? "Acoustic analysis job failed.");
+            }
+          })
+          .catch((err) => {
+            if (!cancelled) {
+              setAcousticJob(null);
+              setAnalysisError(
+                err instanceof Error ? err.message : "Failed to poll acoustic analysis job."
+              );
+            }
+          });
+      }
+
+      const curEv = eventsJobRef.current;
+      if (curEv && (curEv.status === "queued" || curEv.status === "running")) {
+        void getAnalysisJob(curEv.id)
+          .then((job) => {
+            if (cancelled) return;
+            setEventsJob(job);
+            if (job.status === "succeeded") {
+              void getEventDetection(recordingIdAtPoll, { limit: EVENTS_PAGE_SIZE, offset: 0 })
+                .then((detection) => {
+                  if (!cancelled) setEventDetection(detection);
+                })
+                .catch((err) => {
+                  if (!cancelled) {
+                    setAnalysisError(
+                      err instanceof Error ? err.message : "Failed to load completed sound events."
+                    );
+                  }
+                });
+            } else if (job.status === "failed") {
+              setAnalysisError(job.error_message ?? "Sound-event detection job failed.");
+            }
+          })
+          .catch((err) => {
+            if (!cancelled) {
+              setEventsJob(null);
+              setAnalysisError(
+                err instanceof Error ? err.message : "Failed to poll sound-event detection job."
+              );
+            }
+          });
+      }
+    }, 650);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [selectedId, isAcousticActive, isEventsActive]);
+
+  const handleEventsPageChange = useCallback(
+    async (nextOffset: number) => {
+      const guard = eventsPageGuardRef.current;
+      if (!selectedId || !guard) return;
+      await loadEventsPage({
+        guard,
+        recordingId: selectedId,
+        getCurrentRecordingId: () => selectedIdRef.current,
+        limit: EVENTS_PAGE_SIZE,
+        offset: nextOffset,
+        fetcher: getEventDetection,
+        onSuccess: setEventDetection,
+        onError: (err) => {
+          setAnalysisError(err instanceof Error ? err.message : "Failed to load sound-event page.");
+        },
+      });
+    },
+    [selectedId]
+  );
+
+  const handleRunCombined = async () => {
+    if (!selectedId) return;
+    setAnalysisError(null);
+    try {
+      const res = await startCombinedAnalysis(selectedId);
+      setAcousticJob(res.acoustic_job);
+      if (res.events_job) {
+        setEventsJob(res.events_job);
+      }
+      if (res.warnings.length > 0) {
+        setAnalysisError(res.warnings.join(" "));
+      }
+    } catch (err) {
+      setAnalysisError(err instanceof Error ? err.message : "Failed to start full analysis.");
+    }
+  };
+
+  const handleRunAcoustic = async () => {
+    if (!selectedId) return;
+    setAnalysisError(null);
+    try {
+      const job = await startAcousticAnalysis(selectedId);
+      setAcousticJob(job);
+    } catch (err) {
+      setAnalysisError(err instanceof Error ? err.message : "Failed to start acoustic profiling.");
+    }
+  };
+
+  const handleRunEvents = async () => {
+    if (!selectedId) return;
+    setAnalysisError(null);
+    try {
+      const job = await startEventDetection(selectedId);
+      setEventsJob(job);
+    } catch (err) {
+      setAnalysisError(err instanceof Error ? err.message : "Failed to start event detection.");
+    }
+  };
 
   const handleUpload = async (file: File, title?: string) => {
     setIsUploading(true);
@@ -142,6 +348,11 @@ export default function App() {
         const next = prev.filter((item) => item.id !== id);
         if (selectedId === id) {
           setSelectedId(next[0]?.id ?? null);
+          setAcousticProfile(null);
+          setEventDetection(null);
+          setAcousticJob(null);
+          setEventsJob(null);
+          setAnalysisError(null);
           if (next.length === 0) setSelectedDetail(null);
         }
         return next;
@@ -164,7 +375,7 @@ export default function App() {
         <div className="brand">
           <span className="brand-mark" aria-hidden="true" />
           <span className="brand-name">SEREIN</span>
-          <span className="brand-sub">Acoustic Ingestion Console · Phase 1</span>
+          <span className="brand-sub">Acoustic Intelligence Console · Phase 2B</span>
         </div>
 
         <div className="health-strip mono">
@@ -181,6 +392,12 @@ export default function App() {
                 }`}
               >
                 FFMPEG {health.ffmpeg_available ? "OK" : "MISSING"}
+              </span>
+              <span
+                className={`health-pill ${health.yamnet_available ? "health-ok" : "health-warn"}`}
+                title={health.yamnet_status ?? undefined}
+              >
+                YAMNET {health.yamnet_available ? "READY" : "UNAVAILABLE"}
               </span>
             </>
           ) : (
@@ -272,6 +489,84 @@ export default function App() {
               </div>
 
               <MetadataInspector recording={selectedDetail} />
+
+              <div className="panel analysis-toolbar">
+                <div className="analysis-toolbar-left">
+                  <span className="panel-title">Acoustic Intelligence</span>
+                  {(acousticJob?.status === "queued" || acousticJob?.status === "running") && (
+                    <span className="job-pill mono">
+                      Acoustic: {acousticJob.stage} ({acousticJob.progress_pct}%)
+                    </span>
+                  )}
+                  {(eventsJob?.status === "queued" || eventsJob?.status === "running") && (
+                    <span className="job-pill mono">
+                      Events: {eventsJob.stage} ({eventsJob.progress_pct}%)
+                    </span>
+                  )}
+                </div>
+                <div className="analysis-toolbar-actions">
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => void handleRunAcoustic()}
+                    disabled={acousticJob?.status === "queued" || acousticJob?.status === "running"}
+                  >
+                    Profile Only
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => void handleRunEvents()}
+                    disabled={
+                      !health?.yamnet_available ||
+                      eventsJob?.status === "queued" ||
+                      eventsJob?.status === "running"
+                    }
+                  >
+                    Events Only
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-accent"
+                    onClick={() => void handleRunCombined()}
+                    disabled={
+                      acousticJob?.status === "queued" ||
+                      acousticJob?.status === "running" ||
+                      eventsJob?.status === "queued" ||
+                      eventsJob?.status === "running"
+                    }
+                  >
+                    Run Full Analysis
+                  </button>
+                </div>
+              </div>
+
+              {analysisError && (
+                <div className="panel analysis-error" role="alert">
+                  <span>{analysisError}</span>
+                  <button type="button" className="btn-inline" onClick={() => setAnalysisError(null)}>
+                    Dismiss
+                  </button>
+                </div>
+              )}
+
+              <SoundEventTimeline
+                key={selectedDetail.id}
+                detection={eventDetection}
+                durationSeconds={audioDuration || selectedDetail.metadata?.duration_seconds || 0}
+                currentTime={currentTime}
+                isRunning={isEventsActive}
+                yamnetAvailable={Boolean(health?.yamnet_available)}
+                yamnetStatus={health?.yamnet_status}
+                onSeek={handleSeek}
+                onPageChange={(nextOffset) => void handleEventsPageChange(nextOffset)}
+              />
+
+              <AcousticProfilePanel
+                profile={acousticProfile}
+                currentTime={currentTime}
+                isRunning={acousticJob?.status === "queued" || acousticJob?.status === "running"}
+              />
             </>
           )}
         </section>

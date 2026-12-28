@@ -87,3 +87,8 @@ class TransformationError(SereinError):
 class EvaluationError(SereinError):
     status_code = 500
     code = "EVALUATION_ERROR"
+
+
+class ConflictError(SereinError):
+    status_code = 409
+    code = "CONFLICT"

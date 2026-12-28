@@ -3,8 +3,15 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from serein import __version__
-from serein.api.deps import get_app_settings, get_db_session, get_ffmpeg_client, get_storage
+from serein.api.deps import (
+    get_app_settings,
+    get_db_session,
+    get_event_engine,
+    get_ffmpeg_client,
+    get_storage,
+)
 from serein.api.schemas import HealthResponse
+from serein.audio.engines.events_yamnet import YamnetSoundEventEngine
 from serein.audio.ffmpeg import FFmpegClient
 from serein.core.config import Settings
 from serein.storage.base import StorageBackend
@@ -19,6 +26,7 @@ def health_check(
     session: Session = Depends(get_db_session),
     storage: StorageBackend = Depends(get_storage),
     ffmpeg_client: FFmpegClient = Depends(get_ffmpeg_client),
+    event_engine: YamnetSoundEventEngine = Depends(get_event_engine),
 ) -> HealthResponse:
     database_ready = False
     try:
@@ -37,6 +45,7 @@ def health_check(
         storage_ready = bool(root_dir and root_dir.is_dir())
 
     ffmpeg_info = ffmpeg_client.check_availability()
+    yamnet_info = event_engine.get_status()
     healthy = (
         database_ready
         and storage_ready
@@ -58,4 +67,6 @@ def health_check(
         ffprobe_available=bool(ffmpeg_info["ffprobe_available"]),
         ffmpeg_version=ffmpeg_info["ffmpeg_version"],
         ffprobe_version=ffmpeg_info["ffprobe_version"],
+        yamnet_available=bool(yamnet_info.get("available")),
+        yamnet_status="available" if yamnet_info.get("available") else str(yamnet_info.get("reason") or "unavailable"),
     )

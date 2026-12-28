@@ -1,13 +1,19 @@
 from pathlib import Path
 
 from alembic import command
+from alembic.autogenerate import compare_metadata
 from alembic.config import Config
+from alembic.migration import MigrationContext
 from sqlalchemy import create_engine, inspect
 
 from serein.core.config import BACKEND_ROOT, Settings
+from serein.db.base import Base
 from serein.db.models import Recording
 from serein.db.session import build_engine, build_session_factory, init_db
 from serein.domain.models import RecordingStatus
+
+PHASE1_TABLES = {"recordings", "audio_metadata", "processing_jobs", "alembic_version"}
+PHASE2B_TABLES = {"audio_analyses", "event_detections", "sound_events"}
 
 
 def _alembic_config(db_url: str) -> Config:
@@ -26,16 +32,31 @@ def test_alembic_upgrade_and_downgrade_fresh_db(tmp_path: Path) -> None:
 
     engine = create_engine(db_url)
     tables = set(inspect(engine).get_table_names())
-    assert {"recordings", "audio_metadata", "processing_jobs", "alembic_version"} <= tables
+    assert (PHASE1_TABLES | PHASE2B_TABLES) <= tables
+    with engine.connect() as conn:
+        ver = conn.exec_driver_sql("SELECT version_num FROM alembic_version").fetchone()
+    assert ver == ("0002_phase2b_acoustic_intelligence",)
     engine.dispose()
 
-    command.downgrade(cfg, "base")
+    # Downgrade 0002 -> 0001 drops only Phase 2B tables
+    command.downgrade(cfg, "0001_phase1_baseline")
+    engine = create_engine(db_url)
+    tables_0001 = set(inspect(engine).get_table_names())
+    assert PHASE1_TABLES <= tables_0001
+    assert tables_0001.isdisjoint(PHASE2B_TABLES)
+    engine.dispose()
 
+    # Re-upgrade 0001 -> 0002 restores Phase 2B tables
+    command.upgrade(cfg, "head")
+    engine = create_engine(db_url)
+    assert (PHASE1_TABLES | PHASE2B_TABLES) <= set(inspect(engine).get_table_names())
+    engine.dispose()
+
+    # Full downgrade to base drops all application tables
+    command.downgrade(cfg, "base")
     engine = create_engine(db_url)
     tables_after = set(inspect(engine).get_table_names())
-    assert "recordings" not in tables_after
-    assert "audio_metadata" not in tables_after
-    assert "processing_jobs" not in tables_after
+    assert tables_after.isdisjoint((PHASE1_TABLES | PHASE2B_TABLES) - {"alembic_version"})
     engine.dispose()
 
 
@@ -64,6 +85,13 @@ def test_alembic_stamp_existing_phase1_db_preserves_data(tmp_path: Path) -> None
         session.commit()
     engine.dispose()
 
+    # Simulate Phase 1 DB without Phase 2B tables, stamp 0001, then upgrade to 0002
+    sim = create_engine(db_url)
+    with sim.begin() as conn:
+        for tbl in ("sound_events", "event_detections", "audio_analyses"):
+            conn.exec_driver_sql(f"DROP TABLE IF EXISTS {tbl}")
+    sim.dispose()
+
     cfg = _alembic_config(db_url)
     command.stamp(cfg, "0001_phase1_baseline")
     command.upgrade(cfg, "head")
@@ -72,7 +100,24 @@ def test_alembic_stamp_existing_phase1_db_preserves_data(tmp_path: Path) -> None
     with reloaded.connect() as conn:
         row = conn.exec_driver_sql("SELECT id, title FROM recordings").fetchone()
         ver = conn.exec_driver_sql("SELECT version_num FROM alembic_version").fetchone()
+    tables = set(inspect(reloaded).get_table_names())
     reloaded.dispose()
 
     assert row == ("existing-rec-1", "Pre-migration Recording")
-    assert ver == ("0001_phase1_baseline",)
+    assert ver == ("0002_phase2b_acoustic_intelligence",)
+    assert PHASE2B_TABLES <= tables
+
+
+def test_alembic_head_matches_sqlalchemy_metadata(tmp_path: Path) -> None:
+    db_path = tmp_path / "meta.db"
+    db_url = f"sqlite:///{db_path.as_posix()}"
+    cfg = _alembic_config(db_url)
+    command.upgrade(cfg, "head")
+
+    engine = create_engine(db_url)
+    with engine.connect() as conn:
+        ctx = MigrationContext.configure(conn)
+        diffs = compare_metadata(ctx, Base.metadata)
+    engine.dispose()
+
+    assert diffs == [], f"Schema drift detected between migrations and models: {diffs}"

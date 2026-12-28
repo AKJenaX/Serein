@@ -49,6 +49,16 @@ class Recording(Base):
         cascade="all, delete-orphan",
         order_by="desc(ProcessingJob.created_at)",
     )
+    acoustic_analysis: Mapped["AudioAnalysisRecord | None"] = relationship(
+        back_populates="recording",
+        uselist=False,
+        cascade="all, delete-orphan",
+    )
+    event_detection: Mapped["SoundEventDetectionRecord | None"] = relationship(
+        back_populates="recording",
+        uselist=False,
+        cascade="all, delete-orphan",
+    )
 
 
 class AudioMetadata(Base):
@@ -127,3 +137,117 @@ class ProcessingJob(Base):
     )
 
     recording: Mapped[Recording] = relationship(back_populates="jobs")
+
+
+class AudioAnalysisRecord(Base):
+    """Latest acoustic profiling run persisted for a recording (large arrays live in storage)."""
+
+    __tablename__ = "audio_analyses"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    recording_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("recordings.id", ondelete="CASCADE"),
+        nullable=False,
+        unique=True,
+        index=True,
+    )
+    job_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("processing_jobs.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    engine_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    engine_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="ready")
+    profile_storage_key: Mapped[str] = mapped_column(String(512), nullable=False)
+    spectrogram_storage_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    summary_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
+
+    recording: Mapped[Recording] = relationship(back_populates="acoustic_analysis")
+
+
+class SoundEventDetectionRecord(Base):
+    """Latest sound-event detection run metadata for a recording."""
+
+    __tablename__ = "event_detections"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    recording_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("recordings.id", ondelete="CASCADE"),
+        nullable=False,
+        unique=True,
+        index=True,
+    )
+    job_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("processing_jobs.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    model_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    model_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    prediction_granularity: Mapped[str] = mapped_column(String(16), nullable=False, default="frame")
+    taxonomy: Mapped[str] = mapped_column(String(64), nullable=False, default="audioset_521")
+    frame_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    config_json: Mapped[str] = mapped_column(Text, nullable=False)
+    top_classes_json: Mapped[str] = mapped_column(Text, nullable=False)
+    warnings_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    metadata_json: Mapped[str] = mapped_column(Text, nullable=False)
+    result_storage_key: Mapped[str] = mapped_column(String(512), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="ready")
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
+
+    recording: Mapped[Recording] = relationship(back_populates="event_detection")
+    events: Mapped[list["SoundEventRecord"]] = relationship(
+        back_populates="detection",
+        cascade="all, delete-orphan",
+        order_by="SoundEventRecord.start_s",
+    )
+
+
+class SoundEventRecord(Base):
+    """Structured temporal sound-event segment belonging to an event detection run."""
+
+    __tablename__ = "sound_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    detection_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("event_detections.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    recording_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("recordings.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    event_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    class_name: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    class_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    confidence: Mapped[float] = mapped_column(Float, nullable=False)
+    peak_score: Mapped[float] = mapped_column(Float, nullable=False)
+    mean_score: Mapped[float] = mapped_column(Float, nullable=False)
+    start_s: Mapped[float] = mapped_column(Float, nullable=False, index=True)
+    end_s: Mapped[float] = mapped_column(Float, nullable=False)
+    duration_seconds: Mapped[float] = mapped_column(Float, nullable=False)
+    frame_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    first_frame_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    last_frame_index: Mapped[int] = mapped_column(Integer, nullable=False)
+
+    detection: Mapped[SoundEventDetectionRecord] = relationship(back_populates="events")

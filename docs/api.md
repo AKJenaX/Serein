@@ -35,7 +35,9 @@ Reports database, storage, and FFmpeg/FFprobe readiness. Returns `200 OK` when h
   "ffmpeg_available": true,
   "ffprobe_available": true,
   "ffmpeg_version": "ffmpeg version ...",
-  "ffprobe_version": "ffprobe version ..."
+  "ffprobe_version": "ffprobe version ...",
+  "yamnet_available": true,
+  "yamnet_status": "available"
 }
 ```
 
@@ -140,6 +142,58 @@ Returns `200 OK` / `206 Partial Content`, or `404` if the recording or file vari
 
 ## `DELETE /api/v1/recordings/{recording_id}`
 
-Deletes the recording's database records (cascading `audio_metadata` and `processing_jobs`) and removes all stored files under `recordings/{recording_id}/`.
+Deletes the recording's database records (cascading `audio_metadata`, `processing_jobs`, `audio_analyses`, `event_detections`, and `sound_events`) and removes all stored files under `recordings/{recording_id}/`.
 
 Returns `204 No Content`, or `404` if not found.
+
+---
+
+## Phase 2B — Acoustic Intelligence & Event Detection
+
+### `POST /api/v1/recordings/{recording_id}/analysis/acoustic`
+
+Starts an asynchronous acoustic profiling job (`job_type="analyze"`). Accepts an optional `AcousticAnalysisRequest` body (`n_fft`, `hop_length`, `window`, `silence_threshold_dbfs`, `min_silence_duration_s`, `generate_spectrogram`).
+
+Returns `202 Accepted` with `ProcessingJobResponse`, `404` if recording missing, or `409 JOB_ALREADY_RUNNING` if an acoustic job is already queued/running.
+
+### `POST /api/v1/recordings/{recording_id}/analysis/events`
+
+Starts an asynchronous YAMNet sound-event detection job (`job_type="detect_events"`). Accepts an optional `EventDetectionConfig` body (`threshold`, `release_threshold`, `min_duration_s`, `merge_gap_s`, `patch_hop_seconds`, `smoothing_window_frames`, `top_k_classes`).
+
+Returns `202 Accepted` with `ProcessingJobResponse`, `404` if recording missing, `409 JOB_ALREADY_RUNNING` if already active, or `503 MODEL_UNAVAILABLE` if YAMNet is disabled or missing.
+
+### `POST /api/v1/recordings/{recording_id}/analysis`
+
+Starts acoustic profiling and (if YAMNet is available and idle) sound-event detection independently. Accepts optional `{ "acoustic": ..., "events": ... }`.
+
+Returns `202 Accepted`:
+
+```json
+{
+  "recording_id": "550e8400-e29b-41d4-a716-446655440000",
+  "acoustic_job": { "id": "...", "job_type": "analyze", "status": "queued", "stage": "queued", "progress_pct": 0 },
+  "events_job": null,
+  "warnings": ["Skipped sound-event detection: YAMNet model is unavailable: ..."]
+}
+```
+
+### `GET /api/v1/analysis/jobs/{job_id}`
+
+Returns `200 OK` with `ProcessingJobResponse` (`queued` | `running` | `succeeded` | `failed`, `stage`, `progress_pct`, `error_message`), or `404 JOB_NOT_FOUND`.
+
+### `GET /api/v1/recordings/{recording_id}/analysis/acoustic`
+
+Returns `200 OK` with `AcousticProfile` (`summary`, `frequency_distribution`, `features`, `silence_regions`, `mel_spectrogram`, `metadata`), or `404 ANALYSIS_NOT_FOUND`.
+
+### `GET /api/v1/recordings/{recording_id}/analysis/events`
+
+Returns `200 OK` with paginated `EventDetectionResult` (`model_id`, `model_version`, `prediction_granularity`, `taxonomy`, `events`, `total_events`, `limit`, `offset`, `has_more`, `events_truncated`, `top_classes`, `frame_count`, `metadata`, `warnings`, `disclaimer`), or `404 EVENTS_NOT_FOUND`.
+
+Query params:
+- `limit` (default `200`, min `1`, max `500`)
+- `offset` (default `0`, min `0`)
+- `class_name` (optional exact class filter, max 128 chars)
+
+Events are queried directly from SQLite ordered deterministically by `start_s ASC, confidence DESC, event_id ASC`.
+
+All `EventDetectionResult` responses include the explicit `disclaimer` stating that scores are uncalibrated AudioSet classification outputs from the mixed waveform and **do not** represent isolated waveforms or source-separation confidence.

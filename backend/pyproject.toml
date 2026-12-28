@@ -16,6 +16,7 @@ dependencies = [
     "soundfile>=0.13.0,<1.0",
     "soxr>=1.0.0,<2.0",
     "pyloudnorm>=0.2.0,<1.0",
+    "ai-edge-litert>=2.5.0,<3.0",
 ]
 
 [dependency-groups]

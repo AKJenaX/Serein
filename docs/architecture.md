@@ -1,8 +1,8 @@
-# SEREIN Architecture Overview (Phase 1)
+# SEREIN Architecture Overview (Phase 1–2B)
 
 ## Goals
 
-Phase 1 establishes a clean, modular, CPU-friendly foundation for environmental audio ingestion while keeping explicit seams for future phases (feature extraction, event tagging, source separation, DSP, generative audio, and evaluation).
+SEREIN establishes a clean, modular, CPU-friendly foundation for environmental audio ingestion (Phase 1), float32 DSP contracts and signal-integrity evaluation (Phase 2A), and acoustic profiling + multi-label sound-event detection (Phase 2B), while keeping explicit seams for future phases (neural source separation, natural-language planning, generative replacement).
 
 ## System Diagram
 
@@ -41,6 +41,11 @@ flowchart LR
 | `serein.audio.processing` | `AudioProcessor` driving canonical conversion and chunked streaming waveform peak extraction (`[min, max]` envelope + peak/RMS dBFS) using Python stdlib `wave` and `array`. |
 | `serein.audio.ingestion` | `AudioIngestionPipeline` coordinating chunked streaming write with SHA-256 hashing and immediate size-limit abort inside an isolated temp workspace. |
 | `serein.services.recordings` | `RecordingService` coordinating immutable storage writes, DB transaction commit, rollback cleanup on failure, listing, audio retrieval, and deletion. |
+| `serein.audio.engines.analysis_scipy` | `ScipyAcousticAnalysisEngine` implementing `AudioAnalysisEngine`: vectorized time/spectral descriptors, ecoacoustic indices (ACI, spectral entropy), LUFS, silence regions, and compact log-mel preview. |
+| `serein.audio.engines.events_yamnet` | `YamnetSoundEventEngine` implementing `SoundEventEngine` over a `FrameClassifierRuntime` protocol (`LiteRTYamnetRuntime` via `ai-edge-litert`), with explicit unavailable states and zero fabricated outputs. |
+| `serein.audio.events.segmentation` | Temporal smoothing, hysteresis thresholding, gap merging, min-duration filtering, and overlapping multi-label event construction. |
+| `serein.jobs.runner` | `BackgroundJobRunner` (`ThreadPoolExecutor`) executing async jobs persisted in `processing_jobs` with shutdown safety and startup recovery. |
+| `serein.services.analysis` | `AnalysisService` orchestrating background acoustic profiling, YAMNet detection, duplicate-job guarding (`409`), filesystem artifact persistence, and transactional SQLite updates. |
 | `serein.api` | FastAPI routers, dependency injection (`deps.py`), Pydantic v2 DTOs (`schemas.py`), and global error envelope handlers (`errors.py`). |
 
 ## Storage Layout
@@ -53,7 +58,11 @@ backend/data/storage/
     └── <recording_id>/
         ├── original.<ext>     # Byte-for-byte untouched source upload
         ├── canonical.wav      # 16-bit PCM WAV, 44.1 kHz, 1 or 2 channels
-        └── peaks.json         # Compact [min, max] waveform bins + peak/RMS dBFS
+        ├── peaks.json         # Compact [min, max] waveform bins + peak/RMS dBFS
+        └── analysis/          # Phase 2B derived artifacts (removed on recording delete)
+            ├── profile.json
+            ├── mel_spectrogram.json
+            └── events.json
 ```
 
 Original filenames are stored as metadata only and never used as filesystem paths.

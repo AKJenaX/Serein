@@ -1,7 +1,11 @@
 import type {
+  AcousticProfile,
   ApiErrorPayload,
   AudioVariant,
+  CombinedAnalysisResponse,
+  EventDetectionResult,
   HealthResponse,
+  ProcessingJob,
   RecordingDetail,
   RecordingListResponse,
 } from "../types/recording";
@@ -159,4 +163,91 @@ export function uploadRecording(
     }
     xhr.send(formData);
   });
+}
+
+export async function startCombinedAnalysis(
+  recordingId: string
+): Promise<CombinedAnalysisResponse> {
+  const response = await fetch(
+    buildUrl(`/api/v1/recordings/${encodeURIComponent(recordingId)}/analysis`),
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    }
+  );
+  if (!response.ok) {
+    throw await parseErrorResponse(response);
+  }
+  return (await response.json()) as CombinedAnalysisResponse;
+}
+
+export async function startAcousticAnalysis(recordingId: string): Promise<ProcessingJob> {
+  const response = await fetch(
+    buildUrl(`/api/v1/recordings/${encodeURIComponent(recordingId)}/analysis/acoustic`),
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    }
+  );
+  if (!response.ok) {
+    throw await parseErrorResponse(response);
+  }
+  return (await response.json()) as ProcessingJob;
+}
+
+export async function startEventDetection(recordingId: string): Promise<ProcessingJob> {
+  const response = await fetch(
+    buildUrl(`/api/v1/recordings/${encodeURIComponent(recordingId)}/analysis/events`),
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    }
+  );
+  if (!response.ok) {
+    throw await parseErrorResponse(response);
+  }
+  return (await response.json()) as ProcessingJob;
+}
+
+export async function getAnalysisJob(jobId: string): Promise<ProcessingJob> {
+  const response = await fetch(buildUrl(`/api/v1/analysis/jobs/${encodeURIComponent(jobId)}`));
+  if (!response.ok) {
+    throw await parseErrorResponse(response);
+  }
+  return (await response.json()) as ProcessingJob;
+}
+
+export async function getAcousticProfile(recordingId: string): Promise<AcousticProfile | null> {
+  const response = await fetch(
+    buildUrl(`/api/v1/recordings/${encodeURIComponent(recordingId)}/analysis/acoustic`)
+  );
+  if (response.status === 404) return null;
+  if (!response.ok) {
+    throw await parseErrorResponse(response);
+  }
+  return (await response.json()) as AcousticProfile;
+}
+
+export async function getEventDetection(
+  recordingId: string,
+  options?: { limit?: number; offset?: number; className?: string }
+): Promise<EventDetectionResult | null> {
+  const params = new URLSearchParams();
+  if (options?.limit !== undefined) params.set("limit", String(options.limit));
+  if (options?.offset !== undefined) params.set("offset", String(options.offset));
+  if (options?.className) params.set("class_name", options.className);
+  const qs = params.toString();
+  const response = await fetch(
+    buildUrl(
+      `/api/v1/recordings/${encodeURIComponent(recordingId)}/analysis/events${qs ? `?${qs}` : ""}`
+    )
+  );
+  if (response.status === 404) return null;
+  if (!response.ok) {
+    throw await parseErrorResponse(response);
+  }
+  return (await response.json()) as EventDetectionResult;
 }

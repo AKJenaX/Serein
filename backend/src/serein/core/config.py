@@ -43,6 +43,34 @@ class Settings(BaseSettings):
 
     max_concurrent_jobs: int = 2
 
+    # Phase 2B: Acoustic profiling & YAMNet event detection
+    yamnet_enabled: bool = True
+    yamnet_model_path: Path = BACKEND_ROOT / "models" / "yamnet" / "yamnet.tflite"
+    yamnet_class_map_path: Path = BACKEND_ROOT / "models" / "yamnet" / "yamnet_class_map.csv"
+    yamnet_expected_sha256: str | None = None
+    analysis_max_frame_bins: int = 240
+    spectrogram_n_mels: int = 64
+    spectrogram_max_frames: int = 300
+
+    @field_validator("yamnet_expected_sha256", mode="before")
+    @classmethod
+    def _normalize_sha256(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        text = str(value).strip().upper()
+        if not text:
+            return None
+        if len(text) != 64 or any(c not in "0123456789ABCDEF" for c in text):
+            raise ValueError("yamnet_expected_sha256 must be a 64-character hexadecimal SHA-256 digest.")
+        return text
+
+    @field_validator("yamnet_model_path", "yamnet_class_map_path", mode="after")
+    @classmethod
+    def _resolve_model_path(cls, value: Path) -> Path:
+        if not value.is_absolute():
+            return (BACKEND_ROOT / value).resolve()
+        return value.resolve()
+
     @field_validator("cors_origins", mode="before")
     @classmethod
     def _parse_cors_origins(cls, value: object) -> list[str]:

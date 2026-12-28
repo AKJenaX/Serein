@@ -60,6 +60,7 @@ huggingface/
 *.pth
 *.safetensors
 *.onnx
+*.tflite
 *.bin
 *.ckpt
 

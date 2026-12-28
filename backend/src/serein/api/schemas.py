@@ -27,6 +27,8 @@ class HealthResponse(BaseModel):
     ffprobe_available: bool
     ffmpeg_version: str | None = None
     ffprobe_version: str | None = None
+    yamnet_available: bool = False
+    yamnet_status: str | None = None
 
 
 class AudioMetadataResponse(BaseModel):

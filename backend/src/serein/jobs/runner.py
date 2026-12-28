@@ -6,6 +6,7 @@ from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm.exc import StaleDataError
 
 from serein.db.models import ProcessingJob
 from serein.domain.models import JobStatus, JobType
@@ -15,6 +16,10 @@ logger = logging.getLogger(__name__)
 
 ProgressCallback = Callable[[str, int], None]
 JobTask = Callable[[ProgressCallback], Any]
+
+
+class JobCancelledError(Exception):
+    """Raised cleanly when a running job or its parent recording has been deleted."""
 
 
 class BackgroundJobRunner:
@@ -101,11 +106,26 @@ class BackgroundJobRunner:
             def report_progress(stage: str, progress_pct: int) -> None:
                 nonlocal current_stage
                 current_stage = stage
-                jobs.mark_running(job, stage=stage, progress_pct=progress_pct)
-                session.commit()
+                if session.get(ProcessingJob, job_id) is None:
+                    session.rollback()
+                    raise JobCancelledError(f"Job {job_id} no longer exists.")
+                try:
+                    jobs.mark_running(job, stage=stage, progress_pct=progress_pct)
+                    session.commit()
+                except StaleDataError as exc:
+                    session.rollback()
+                    raise JobCancelledError(f"Job {job_id} was deleted while running.") from exc
 
             try:
                 task(report_progress)
+            except JobCancelledError:
+                session.rollback()
+                logger.info(
+                    "Background job %s cancelled cleanly during stage '%s' (parent deleted).",
+                    job_id,
+                    current_stage,
+                )
+                return
             except Exception as exc:
                 session.rollback()
                 logger.exception(
@@ -113,14 +133,22 @@ class BackgroundJobRunner:
                 )
                 failed_job = session.get(ProcessingJob, job_id)
                 if failed_job is not None:
-                    jobs.mark_failed(failed_job, stage=current_stage, error_message=str(exc))
-                    session.commit()
+                    try:
+                        jobs.mark_failed(job=failed_job, stage=current_stage, error_message=str(exc))
+                        session.commit()
+                    except StaleDataError:
+                        session.rollback()
+                        logger.info("Background job %s disappeared while recording failure.", job_id)
                 return
 
             completed_job = session.get(ProcessingJob, job_id)
             if completed_job is not None:
-                jobs.mark_succeeded(completed_job, stage="completed")
-                session.commit()
+                try:
+                    jobs.mark_succeeded(completed_job, stage="completed")
+                    session.commit()
+                except StaleDataError:
+                    session.rollback()
+                    logger.info("Background job %s disappeared before completion commit.", job_id)
 
     def shutdown(self, *, wait: bool = True) -> None:
         with self._lock:
