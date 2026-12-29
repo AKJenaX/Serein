@@ -136,7 +136,22 @@ def test_components_end_to_end_filters_pagination_idempotency_and_cascade(
         assert client.get("/api/v1/analysis/jobs/missing-id/components").status_code == 404
         assert client.get(f"/api/v1/analysis/jobs/{job_id}/components?category=bogus").status_code == 422
         assert client.get(f"/api/v1/analysis/jobs/{job_id}/components?start_s=5.0&end_s=2.0").status_code == 422
+        assert client.get(f"/api/v1/analysis/jobs/{job_id}/components?start_s=1.0&end_s=1.0").status_code == 422
         assert client.get(f"/api/v1/analysis/jobs/{job_id}/components?limit=201").status_code == 422
+        for non_finite_qs in (
+            "min_confidence=NaN",
+            "min_confidence=Infinity",
+            "start_s=NaN",
+            "start_s=Infinity",
+            "start_s=-Infinity",
+            "end_s=NaN",
+            "end_s=Infinity",
+            "end_s=-Infinity",
+        ):
+            assert (
+                client.get(f"/api/v1/analysis/jobs/{job_id}/components?{non_finite_qs}").status_code
+                == 422
+            ), f"Expected 422 for {non_finite_qs}"
 
         # Wrong job type -> 422
         r_ac = client.post(f"/api/v1/recordings/{rec_id}/analysis/acoustic")

@@ -149,9 +149,9 @@ def get_job_components(
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     category: str | None = Query(default=None, max_length=64),
-    min_confidence: float | None = Query(default=None, ge=0.0, le=1.0),
-    start_s: float | None = Query(default=None, ge=0.0),
-    end_s: float | None = Query(default=None, gt=0.0),
+    min_confidence: float | None = Query(default=None, ge=0.0, le=1.0, allow_inf_nan=False),
+    start_s: float | None = Query(default=None, ge=0.0, allow_inf_nan=False),
+    end_s: float | None = Query(default=None, gt=0.0, allow_inf_nan=False),
     component_service: ComponentService = Depends(get_component_service),
 ) -> ComponentListResponse:
     return component_service.get_components_for_job(
